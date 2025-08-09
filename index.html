@@ -1,0 +1,468 @@
+<!--
+Save this file as: index.html
+
+Also create two extra files in the same folder:
+  1) manifest.json (content included below)
+  2) sw.js (service worker content included below)
+
+This single-file app uses TheMealDB public API (https://www.themealdb.com/api.php).
+You'll find the manifest and sw.js at the bottom of this file (inside HTML comments) — copy them into separate files.
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Interactive Recipe Finder</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#0f172a">
+  <style>
+    /* ==========================
+       Reset + Base
+       ========================== */
+    :root{
+      --bg:#071025; --card:#0b1a2b; --muted:#9fb4c9; --accent:#ff6b6b; --glass: rgba(255,255,255,0.04);
+      --glass-2: rgba(255,255,255,0.02);
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{
+      margin:0;padding:24px;font-family:Inter,Segoe UI,Roboto,system-ui,-apple-system,Arial; color:#e6f0f6;background:linear-gradient(180deg,#02111b 0%, #071025 100%);
+      -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale;
+      display:flex;flex-direction:column;align-items:center;gap:18px;
+    }
+
+    /* ==========================
+       App container
+       ========================== */
+    .app{
+      width:100%;max-width:1100px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);
+      border-radius:14px;padding:20px;border:1px solid rgba(255,255,255,0.03);box-shadow:0 8px 30px rgba(2,6,23,0.7);
+      backdrop-filter: blur(6px);
+    }
+
+    header{display:flex;gap:12px;align-items:center;justify-content:space-between}
+    .brand{display:flex;gap:12px;align-items:center}
+    .logo{width:48px;height:48px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#ffb86b);display:flex;align-items:center;justify-content:center;color:#071025;font-weight:700;box-shadow:0 6px 18px rgba(255,107,107,0.12);}
+    h1{font-size:20px;margin:0}
+    p.lead{margin:0;color:var(--muted);font-size:13px}
+
+    /* search area */
+    .controls{display:flex;gap:12px;align-items:center;margin-top:18px}
+    .searchbox{flex:1;display:flex;gap:8px;align-items:center}
+    input[type="search"]{flex:1;padding:12px 14px;border-radius:10px;border:none;background:var(--glass);color:inherit;outline:none;font-size:15px}
+    .btn{padding:10px 14px;border-radius:10px;border:none;background:linear-gradient(90deg,var(--accent),#ffb86b);color:#071025;font-weight:600;cursor:pointer;box-shadow:0 6px 18px rgba(255,107,107,0.12);}
+    .btn.ghost{background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted);box-shadow:none}
+
+    /* autocomplete */
+    .autocomplete{position:relative}
+    .suggestions{position:absolute;left:0;right:0;top:48px;background:var(--card);border-radius:8px;padding:6px;z-index:20;max-height:240px;overflow:auto;border:1px solid rgba(255,255,255,0.03)}
+    .suggestions button{display:block;width:100%;text-align:left;padding:8px;border-radius:6px;background:transparent;border:none;color:var(--muted);cursor:pointer}
+    .suggestions button:hover{background:var(--glass-2);color:white}
+
+    /* grid */
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin-top:18px}
+    .card{background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent);padding:12px;border-radius:12px;border:1px solid rgba(255,255,255,0.03);overflow:hidden;display:flex;flex-direction:column;gap:8px}
+    .card img{width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:8px}
+    .card h3{margin:0;font-size:16px}
+    .meta{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:13px}
+    .card .actions{display:flex;gap:8px;margin-top:auto}
+
+    /* modal */
+    .modal{position:fixed;inset:0;background:linear-gradient(180deg, rgba(2,6,23,0.6), rgba(2,6,23,0.9));display:none;align-items:center;justify-content:center;padding:30px;z-index:60}
+    .modal.open{display:flex}
+    .sheet{background:linear-gradient(180deg,#071827, #062031);max-width:980px;width:100%;border-radius:12px;padding:20px;border:1px solid rgba(255,255,255,0.03);box-shadow:0 20px 60px rgba(0,0,0,0.6);overflow:auto;max-height:90vh}
+    .sheet .top{display:flex;gap:18px}
+    .sheet img{width:280px;height:200px;object-fit:cover;border-radius:10px}
+    .sheet .details{flex:1}
+    .ingredients{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+    .step{background:var(--glass);padding:10px;border-radius:8px}
+
+    /* cooking mode */
+    .cook-mode{margin-top:12px;border-radius:10px;padding:12px;border:1px solid rgba(255,255,255,0.03);background:linear-gradient(180deg,rgba(255,255,255,0.01),transparent)}
+    .cook-step{display:flex;gap:10px;align-items:center;justify-content:space-between}
+
+    /* footer */
+    footer{margin-top:16px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;align-items:center}
+
+    /* small screens */
+    @media (max-width:720px){
+      .sheet{padding:12px}
+      .sheet img{width:180px;height:120px}
+      .ingredients{grid-template-columns:repeat(1,1fr)}
+    }
+
+    /* small flourish */
+    .spin{animation:spin 1s linear infinite}
+    @keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+
+    /* dark/light toggle */
+    .theme-toggle{background:transparent;border:1px solid rgba(255,255,255,0.04);padding:8px;border-radius:8px;color:var(--muted);cursor:pointer}
+
+  </style>
+</head>
+<body>
+  <div class="app" role="application">
+    <header>
+      <div class="brand">
+        <div class="logo">RF</div>
+        <div>
+          <h1>Recipe Finder</h1>
+          <p class="lead">Search recipes by ingredients — Surprise yourself, cook step-by-step, and save favorites.</p>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button id="installBtn" class="btn ghost">Install</button>
+        <button id="themeBtn" class="theme-toggle">🌙 Theme</button>
+      </div>
+    </header>
+
+    <div class="controls">
+      <div class="searchbox autocomplete">
+        <input id="q" type="search" placeholder="Type ingredient (eg. chicken, tomato) — press Enter to search" aria-label="search ingredients">
+        <div class="suggestions" id="suggestions" style="display:none"></div>
+      </div>
+      <button id="searchBtn" class="btn">Search</button>
+      <button id="surprise" class="btn ghost">🍽️ Surprise Me</button>
+    </div>
+
+    <div class="grid" id="results" aria-live="polite"></div>
+
+    <div id="empty" style="color:var(--muted);margin-top:18px">Try a search or click "Surprise Me" — Recipes load from TheMealDB (public API).</div>
+
+    <footer>
+      <div>Built with ❤️ — TheMealDB API</div>
+      <div>Tip: click a recipe card to open cooking mode</div>
+    </footer>
+  </div>
+
+  <!-- Modal for recipe details -->
+  <div class="modal" id="modal" aria-hidden="true">
+    <div class="sheet" role="dialog" aria-modal="true">
+      <button id="closeModal" class="btn ghost" style="float:right">Close</button>
+      <div class="top">
+        <img id="modalImg" src="" alt="recipe">
+        <div class="details">
+          <h2 id="modalTitle"></h2>
+          <div class="meta"><div id="modalCategory"></div><div id="modalArea"></div></div>
+          <div class="ingredients" id="modalIngredients"></div>
+        </div>
+      </div>
+
+      <section style="margin-top:12px">
+        <h3>Instructions</h3>
+        <div id="modalInstructions"></div>
+
+        <div class="cook-mode" id="cookModeContainer" style="display:none">
+          <h4>Cooking mode</h4>
+          <div id="cookStepBlock"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    // ---------- Utilities ----------
+    const $ = sel => document.querySelector(sel);
+    const apiRoot = 'https://www.themealdb.com/api/json/v1/1';
+
+    // ---------- Elements ----------
+    const q = $('#q');
+    const results = $('#results');
+    const empty = $('#empty');
+    const suggestions = $('#suggestions');
+    const modal = $('#modal');
+    const modalImg = $('#modalImg');
+    const modalTitle = $('#modalTitle');
+    const modalCategory = $('#modalCategory');
+    const modalArea = $('#modalArea');
+    const modalIngredients = $('#modalIngredients');
+    const modalInstructions = $('#modalInstructions');
+    const cookModeContainer = $('#cookModeContainer');
+    const cookStepBlock = $('#cookStepBlock');
+
+    // favorites (localStorage)
+    const favKey = 'rf:favorites:v1';
+    function getFavs(){try{return JSON.parse(localStorage.getItem(favKey)||'[]')}catch(e){return []}}
+    function saveFavs(f){localStorage.setItem(favKey,JSON.stringify(f))}
+
+    // fetch wrapper
+    async function fetchJSON(url){
+      const res = await fetch(url);
+      if(!res.ok) throw new Error('Network error');
+      return res.json();
+    }
+
+    // ---------- Autocomplete (ingredient list) ----------
+    let ingredientList = [];
+    async function loadIngredients(){
+      try{
+        const data = await fetchJSON(apiRoot + '/list.php?i=list');
+        ingredientList = data.meals.map(m=>m.strIngredient).filter(Boolean);
+      }catch(e){ console.warn('ingredient list failed',e); ingredientList = ['chicken','egg','tomato','onion','garlic','beef','rice','potato']; }
+    }
+    loadIngredients();
+
+    q.addEventListener('input', (e)=>{
+      const val = e.target.value.trim().toLowerCase();
+      if(!val){ suggestions.style.display='none'; return }
+      const matches = ingredientList.filter(i=>i.toLowerCase().includes(val)).slice(0,8);
+      if(matches.length===0){ suggestions.style.display='none'; return }
+      suggestions.style.display='block';
+      suggestions.innerHTML = matches.map(i=>`<button data-val="${i}">${i}</button>`).join('');
+    });
+
+    suggestions.addEventListener('click', e=>{
+      const btn = e.target.closest('button'); if(!btn) return;
+      q.value = btn.dataset.val; suggestions.style.display='none';
+      doSearch();
+    });
+
+    document.addEventListener('click', e=>{ if(!e.target.closest('.autocomplete')) suggestions.style.display='none'; });
+
+    // ---------- Search ----------
+    async function doSearch(){
+      const val = q.value.trim(); if(!val) return;
+      results.innerHTML = ''; empty.textContent='Loading recipes...';
+      try{
+        // TheMealDB filter by ingredient
+        const data = await fetchJSON(apiRoot + '/filter.php?i=' + encodeURIComponent(val));
+        const meals = data.meals || [];
+        if(meals.length===0){ empty.textContent='No recipes found for that ingredient.'; return }
+        empty.textContent='';
+        meals.forEach(m=>{
+          const card = document.createElement('article'); card.className='card';
+          card.innerHTML = `
+            <img loading="lazy" src="${m.strMealThumb}" alt="${m.strMeal}">
+            <h3>${m.strMeal}</h3>
+            <div class="meta"><span>ID: ${m.idMeal}</span><span>Source: TheMealDB</span></div>
+            <div class="actions">
+              <button class="btn view" data-id="${m.idMeal}">View</button>
+              <button class="btn ghost fav" data-id="${m.idMeal}">❤</button>
+            </div>
+          `;
+          results.appendChild(card);
+        });
+      }catch(err){ empty.textContent='Failed to load recipes. Check your connection.'; console.error(err) }
+    }
+
+    $('#searchBtn').addEventListener('click', doSearch);
+    q.addEventListener('keyup', e=>{ if(e.key==='Enter') doSearch(); });
+
+    // ---------- Surprise Me ----------
+    $('#surprise').addEventListener('click', async ()=>{
+      empty.textContent='Fetching a surprise...'; results.innerHTML='';
+      try{
+        const data = await fetchJSON(apiRoot + '/random.php');
+        const meal = data.meals[0];
+        empty.textContent=''; renderMealCard(meal, true);
+      }catch(e){ empty.textContent='Could not fetch random recipe.' }
+    });
+
+    // Helper: render a single meal (used by surprise which returns details)
+    function renderMealCard(meal, open=false){
+      const card = document.createElement('article'); card.className='card';
+      card.innerHTML = `
+        <img loading="lazy" src="${meal.strMealThumb}" alt="${meal.strMeal}">
+        <h3>${meal.strMeal}</h3>
+        <div class="meta"><span>${meal.strCategory || ''}</span><span>${meal.strArea || ''}</span></div>
+        <div class="actions">
+          <button class="btn view" data-id="${meal.idMeal}">View</button>
+          <button class="btn ghost fav" data-id="${meal.idMeal}">❤</button>
+        </div>
+      `;
+      results.appendChild(card);
+      if(open) openModalWithMeal(meal);
+    }
+
+    // ---------- Event delegation for view / favorite ----------
+    results.addEventListener('click', async (e)=>{
+      if(e.target.closest('.view')){
+        const id = e.target.closest('button').dataset.id;
+        openRecipeById(id);
+      }else if(e.target.closest('.fav')){
+        const id = e.target.closest('button').dataset.id;
+        toggleFav(id, e.target.closest('button'));
+      }
+    });
+
+    function toggleFav(id, btn){
+      const favs = getFavs();
+      const found = favs.includes(id);
+      if(found){ const out = favs.filter(x=>x!==id); saveFavs(out); btn.classList.remove('active'); btn.textContent='❤' }
+      else{ favs.push(id); saveFavs(favs); btn.classList.add('active'); btn.textContent='💖' }
+    }
+
+    // ---------- Open recipe by id (details) ----------
+    async function openRecipeById(id){
+      modalInstructions.innerHTML = 'Loading...'; modalIngredients.innerHTML='';
+      modal.classList.add('open'); modal.setAttribute('aria-hidden', 'false');
+      try{
+        const data = await fetchJSON(apiRoot + '/lookup.php?i=' + id);
+        const meal = data.meals[0];
+        openModalWithMeal(meal);
+      }catch(e){ modalInstructions.innerHTML = 'Failed to load details.' }
+    }
+
+    function openModalWithMeal(meal){
+      modalImg.src = meal.strMealThumb;
+      modalTitle.textContent = meal.strMeal;
+      modalCategory.textContent = meal.strCategory || '';
+      modalArea.textContent = meal.strArea || '';
+
+      // ingredients
+      modalIngredients.innerHTML='';
+      for(let i=1;i<=20;i++){
+        const ing = meal['strIngredient'+i];
+        const qty = meal['strMeasure'+i];
+        if(ing && ing.trim()){
+          const el = document.createElement('div'); el.className='step'; el.textContent = `${ing} — ${qty || ''}`; modalIngredients.appendChild(el);
+        }
+      }
+
+      // instructions -> create step-by-step by splitting on periods and newlines
+      const raw = meal.strInstructions || '';
+      const steps = raw.split(/\r?\n|\.\s+/).map(s=>s.trim()).filter(Boolean);
+      modalInstructions.innerHTML = steps.map((s,i)=>`<div class="step"><strong>Step ${i+1}:</strong> ${s}</div>`).join('');
+
+      // cooking mode
+      if(steps.length){
+        cookModeContainer.style.display='block';
+        cookStepBlock.innerHTML = steps.map((s,i)=>`
+          <div class="cook-step">
+            <div style="flex:1"><strong>Step ${i+1}:</strong> ${s}</div>
+            <div style="display:flex;gap:8px">
+              <button class="btn start-timer" data-time="60">Start 1m</button>
+              <button class="btn ghost start-timer" data-time="180">Start 3m</button>
+            </div>
+          </div>
+        `).join('<hr style="border:none;height:8px">');
+      }else{
+        cookModeContainer.style.display='none';
+      }
+
+      // ensure modal open
+      modal.classList.add('open'); modal.setAttribute('aria-hidden','false');
+    }
+
+    // timer logic (basic)
+    modal.addEventListener('click', e=>{
+      if(e.target.classList.contains('start-timer')){
+        const t = parseInt(e.target.dataset.time,10);
+        startTimer(t, e.target);
+      }
+    });
+
+    function startTimer(seconds, btn){
+      let remaining = seconds;
+      const original = btn.textContent;
+      btn.disabled = true;
+      const id = setInterval(()=>{
+        remaining--; btn.textContent = `⏱ ${Math.ceil(remaining)}s`;
+        if(remaining<=0){ clearInterval(id); btn.disabled=false; btn.textContent = original; navigator.vibrate?.(200); new Audio('https://actions.google.com/sounds/v1/alarms/beep_short.ogg').play().catch(()=>{}); }
+      },1000);
+    }
+
+    // close modal
+    $('#closeModal').addEventListener('click', ()=>{ modal.classList.remove('open'); modal.setAttribute('aria-hidden','true'); });
+
+    // close on outside click
+    modal.addEventListener('click', e=>{ if(e.target === modal) { modal.classList.remove('open'); modal.setAttribute('aria-hidden','true'); } });
+
+    // ---------- Small polish: install prompt & theme ----------
+    let deferredPrompt;
+    const installBtn = $('#installBtn');
+    window.addEventListener('beforeinstallprompt', (e)=>{
+      e.preventDefault(); deferredPrompt = e; installBtn.style.display='inline-block';
+    });
+    installBtn.addEventListener('click', async ()=>{
+      if(!deferredPrompt) return alert('Install not available');
+      deferredPrompt.prompt(); const res = await deferredPrompt.userChoice; deferredPrompt = null; installBtn.style.display='none';
+    });
+
+    const themeBtn = $('#themeBtn');
+    themeBtn.addEventListener('click', ()=>{
+      const root = document.documentElement;
+      if(root.style.getPropertyValue('--bg')===''){
+        // toggle to light (simple swap)
+        root.style.setProperty('--bg','#f6f8fb'); root.style.setProperty('--card','#ffffff'); root.style.setProperty('--muted','#4b5563'); root.style.setProperty('--accent','#ff6b6b'); document.body.style.background='linear-gradient(180deg,#f8fbff,#eef6ff)';
+      }else{
+        root.style.removeProperty('--bg'); root.style.removeProperty('--card'); root.style.removeProperty('--muted'); root.style.removeProperty('--accent'); document.body.style.background='linear-gradient(180deg,#02111b,#071025)';
+      }
+    });
+
+    // ---------- Register service worker (if available) ----------
+    if('serviceWorker' in navigator){
+      navigator.serviceWorker.register('sw.js').then(()=>console.log('SW registered')).catch(()=>console.warn('SW register failed'));
+    }
+
+    // ---------- Friendly keyboard shortcut ----------
+    document.addEventListener('keydown', e=>{ if((e.ctrlKey||e.metaKey) && e.key==='k'){ e.preventDefault(); q.focus(); q.select(); } });
+
+    // ---------- small initial demo: show a random recipe on load ----------
+    (async ()=>{
+      try{
+        const data = await fetchJSON(apiRoot + '/random.php');
+        const meal = data.meals[0];
+        results.innerHTML = ''; renderMealCard(meal); empty.textContent='';
+      }catch(e){ /* ignore */ }
+    })();
+
+  </script>
+
+  <!--
+  ==========================
+  manifest.json (save as manifest.json)
+  ==========================
+  {
+    "name": "Recipe Finder",
+    "short_name": "Recipes",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#071025",
+    "theme_color": "#0f172a",
+    "icons": [
+      {"src":"icon-192.png","sizes":"192x192","type":"image/png"},
+      {"src":"icon-512.png","sizes":"512x512","type":"image/png"}
+    ]
+  }
+
+  ==========================
+  sw.js (save as sw.js)
+  ==========================
+  // A basic service worker for offline caching of shell and most recent recipes.
+  const CACHE_NAME = 'rf-cache-v1';
+  const FILES_TO_CACHE = [
+    '/', '/index.html', '/manifest.json'
+    // add icon files names if you have them
+  ];
+
+  self.addEventListener('install', evt => {
+    evt.waitUntil(
+      caches.open(CACHE_NAME).then(cache => cache.addAll(FILES_TO_CACHE))
+    );
+    self.skipWaiting();
+  });
+
+  self.addEventListener('activate', evt => {
+    evt.waitUntil(clients.claim());
+  });
+
+  self.addEventListener('fetch', evt => {
+    if(evt.request.method !== 'GET') return;
+    evt.respondWith(
+      caches.match(evt.request).then(cached => cached || fetch(evt.request).then(resp => {
+        return caches.open(CACHE_NAME).then(cache => {
+          try{ cache.put(evt.request, resp.clone()); }catch(e){}
+          return resp;
+        });
+      }).catch(()=>caches.match('/'))
+      )
+    );
+  });
+
+  -->
+</body>
+</html>
+
